@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import random
-import time
 import re
+import time
 import asyncio
 from loguru import logger
 from bs4 import BeautifulSoup
@@ -22,6 +22,38 @@ class BankRateResult:
 
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_max_rate(text: str) -> float | None:
+    """
+    Sayfadaki tüm % içeren sayısal değerleri bulur, en yükseğini döndürür.
+    Binlik ayraç içeren sayıları (25.000, 50.000 gibi) filtreler.
+    Desteklenen formatlar: %45,50 | %45.50 | 45,50% | 45.50% | 45%
+    """
+    candidates = []
+
+    # Format 1: %45,50 veya %45.50 (başta % işareti, ondalıklı)
+    for m in re.finditer(r"%\s*(\d{1,3})[,\.](\d{1,2})(?!\d)", text):
+        value = int(m.group(1)) + int(m.group(2).ljust(2, "0")) / 100
+        if 1.0 <= value <= 99.99:
+            candidates.append(value)
+
+    # Format 2: 45,50% veya 45.50% (sonda % işareti, ondalıklı)
+    for m in re.finditer(r"(?<!\d)(\d{1,3})[,\.](\d{1,2})\s*%", text):
+        value = int(m.group(1)) + int(m.group(2).ljust(2, "0")) / 100
+        if 1.0 <= value <= 99.99:
+            candidates.append(value)
+
+    # Format 3: 45% (sonda % işareti, tam sayı — binlik ayraç olmayan)
+    # Negatif lookbehind: öncesinde nokta/virgü+rakam olmasın (25.000 gibi)
+    for m in re.finditer(r"(?<![,\.\d])(\d{1,2})\s*%", text):
+        value = float(m.group(1))
+        if 1.0 <= value <= 99.0:
+            candidates.append(value)
+
+    if not candidates:
+        return None
+    return max(candidates)
 
 
 class DrissionPageScraper:
@@ -47,61 +79,34 @@ class DrissionPageScraper:
             self.page.get(url)
             self.page.wait(2)
             html = self.page.html
-            rate_pct = self._extract_rate(html)
+            rate_pct = _parse_max_rate(BeautifulSoup(html, "html.parser").get_text())
             if rate_pct is not None:
                 logger.success(f"✓ {bank_name}: %{rate_pct}")
                 return BankRateResult(
-                    bank_name=bank_name,
-                    url=url,
-                    term_label=term_label,
-                    rate_pct=rate_pct,
-                    scraped_at=now_utc(),
-                    success=True,
+                    bank_name=bank_name, url=url, term_label=term_label,
+                    rate_pct=rate_pct, scraped_at=now_utc(), success=True,
                 )
             else:
                 logger.warning(f"⚠ {bank_name}: oran bulunamadı, fallback deneniyor")
                 return BankRateResult(
-                    bank_name=bank_name,
-                    url=url,
-                    term_label=term_label,
-                    rate_pct=None,
-                    scraped_at=now_utc(),
-                    success=False,
+                    bank_name=bank_name, url=url, term_label=term_label,
+                    rate_pct=None, scraped_at=now_utc(), success=False,
                     error_msg="Oran bulunamadı",
                 )
         except Exception as e:
-            error_msg = str(e)
-            logger.error(f"✗ {bank_name}: {error_msg}")
+            logger.error(f"✗ {bank_name}: {e}")
             return BankRateResult(
-                bank_name=bank_name,
-                url=url,
-                term_label=term_label,
-                rate_pct=None,
-                scraped_at=now_utc(),
-                success=False,
-                error_msg=error_msg,
+                bank_name=bank_name, url=url, term_label=term_label,
+                rate_pct=None, scraped_at=now_utc(), success=False,
+                error_msg=str(e),
             )
         finally:
             self.page.get("about:blank")
 
-    def _extract_rate(self, html: str) -> float | None:
-        soup = BeautifulSoup(html, "html.parser")
-        text = soup.get_text()
-        matches = re.findall(r"(\d{1,3})[,\.](\d{2})\s*%", text)
-        candidates = []
-        for g1, g2 in matches:
-            value = int(g1) + int(g2) / 100
-            if 20.0 <= value <= 99.99:
-                candidates.append(value)
-        if not candidates:
-            return None
-        return max(candidates)
-
     def scrape_all(self, bank_configs: list[dict]) -> list[BankRateResult]:
         results = []
         for i, bank_config in enumerate(bank_configs):
-            result = self.scrape_bank(bank_config)
-            results.append(result)
+            results.append(self.scrape_bank(bank_config))
             if i < len(bank_configs) - 1:
                 time.sleep(random.uniform(2, 5))
         return results
@@ -136,55 +141,29 @@ class NodriverScraper:
                 await asyncio.sleep(4)
                 html = await page.get_content()
                 browser.stop()
-                rate_pct = self._extract_rate_from_html(html)
+                rate_pct = _parse_max_rate(BeautifulSoup(html, "html.parser").get_text())
                 if rate_pct is not None:
                     logger.success(f"✓ {bank_name}: %{rate_pct}")
                     return BankRateResult(
-                        bank_name=bank_name,
-                        url=url,
-                        term_label=term_label,
-                        rate_pct=rate_pct,
-                        scraped_at=now_utc(),
-                        success=True,
+                        bank_name=bank_name, url=url, term_label=term_label,
+                        rate_pct=rate_pct, scraped_at=now_utc(), success=True,
                     )
                 else:
                     logger.warning(f"⚠ {bank_name}: oran bulunamadı")
                     return BankRateResult(
-                        bank_name=bank_name,
-                        url=url,
-                        term_label=term_label,
-                        rate_pct=None,
-                        scraped_at=now_utc(),
-                        success=False,
+                        bank_name=bank_name, url=url, term_label=term_label,
+                        rate_pct=None, scraped_at=now_utc(), success=False,
                         error_msg="Oran bulunamadı",
                     )
             except Exception as e:
-                error_msg = str(e)
-                logger.error(f"✗ {bank_name}: {error_msg}")
+                logger.error(f"✗ {bank_name}: {e}")
                 return BankRateResult(
-                    bank_name=bank_name,
-                    url=url,
-                    term_label=term_label,
-                    rate_pct=None,
-                    scraped_at=now_utc(),
-                    success=False,
-                    error_msg=error_msg,
+                    bank_name=bank_name, url=url, term_label=term_label,
+                    rate_pct=None, scraped_at=now_utc(), success=False,
+                    error_msg=str(e),
                 )
 
         return asyncio.run(_async_scrape())
-
-    def _extract_rate_from_html(self, html: str) -> float | None:
-        soup = BeautifulSoup(html, "html.parser")
-        text = soup.get_text()
-        matches = re.findall(r"(\d{1,3})[,\.](\d{2})\s*%", text)
-        candidates = []
-        for g1, g2 in matches:
-            value = int(g1) + int(g2) / 100
-            if 20.0 <= value <= 99.99:
-                candidates.append(value)
-        if not candidates:
-            return None
-        return max(candidates)
 
 
 def scrape_with_fallback(bank_config: dict) -> BankRateResult:
@@ -211,11 +190,7 @@ def scrape_with_fallback(bank_config: dict) -> BankRateResult:
 
     logger.error(f"✗ {bank_name}: Her iki scraper da başarısız")
     return BankRateResult(
-        bank_name=bank_name,
-        url=url,
-        term_label=term_label,
-        rate_pct=None,
-        scraped_at=now_utc(),
-        success=False,
+        bank_name=bank_name, url=url, term_label=term_label,
+        rate_pct=None, scraped_at=now_utc(), success=False,
         error_msg="Her iki scraper da başarısız",
     )
