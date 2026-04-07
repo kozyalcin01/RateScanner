@@ -1,10 +1,10 @@
 name: "Rate Scanner - Scheduled Scrape"
 
 on:
-  schedule:
-    # Her 30 dakikada bir, TR saati 06:00-23:00 arası (UTC 03:00-20:00)
-    - cron: "0,30 3-20 * * *"
-  workflow_dispatch: # Manuel tetikleme için
+  # Geliştirme tamamlanana kadar cron devre dışı
+  # schedule:
+  #   - cron: "0,30 3-20 * * *"
+  workflow_dispatch: # Sadece manuel tetikleme aktif
 
 jobs:
   scrape:

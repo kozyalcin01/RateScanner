@@ -77,7 +77,7 @@ class DrissionPageScraper:
         logger.info(f"Scraping: {bank_name} — {url}")
         try:
             self.page.get(url)
-            self.page.wait(2)
+            self.page.wait(5)
             html = self.page.html
             rate_pct = _parse_max_rate(BeautifulSoup(html, "html.parser").get_text())
             if rate_pct is not None:
@@ -141,6 +141,8 @@ class NodriverScraper:
                 await asyncio.sleep(4)
                 html = await page.get_content()
                 browser.stop()
+                if isinstance(html, bytes):
+                    html = html.decode("utf-8", errors="ignore")
                 rate_pct = _parse_max_rate(BeautifulSoup(html, "html.parser").get_text())
                 if rate_pct is not None:
                     logger.success(f"✓ {bank_name}: %{rate_pct}")
@@ -166,31 +168,60 @@ class NodriverScraper:
         return asyncio.run(_async_scrape())
 
 
+def _requests_fallback(bank_config: dict) -> BankRateResult:
+    """requests ile basit HTTP fallback — JS render gerekmeyenler için."""
+    import requests as req
+    bank_name = bank_config["bank_name"]
+    url = bank_config["url"]
+    term_label = bank_config["term_label"]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept-Language": "tr-TR,tr;q=0.9",
+    }
+    try:
+        r = req.get(url, headers=headers, timeout=15)
+        r.encoding = r.apparent_encoding or "utf-8"
+        text = BeautifulSoup(r.text, "html.parser").get_text()
+        rate_pct = _parse_max_rate(text)
+        if rate_pct is not None:
+            logger.success(f"✓ {bank_name}: %{rate_pct} (requests)")
+            return BankRateResult(
+                bank_name=bank_name, url=url, term_label=term_label,
+                rate_pct=rate_pct, scraped_at=now_utc(), success=True,
+            )
+    except Exception as e:
+        logger.warning(f"⚠ {bank_name}: requests fallback başarısız ({e})")
+    return BankRateResult(
+        bank_name=bank_name, url=url, term_label=term_label,
+        rate_pct=None, scraped_at=now_utc(), success=False,
+        error_msg="requests fallback başarısız",
+    )
+
+
 def scrape_with_fallback(bank_config: dict) -> BankRateResult:
     bank_name = bank_config["bank_name"]
     url = bank_config["url"]
     term_label = bank_config["term_label"]
 
+    # 1. DrissionPage (JS render, anti-bot)
     try:
         with DrissionPageScraper() as scraper:
             result = scraper.scrape_bank(bank_config)
         if result.success and result.rate_pct is not None:
-            logger.info(f"DrissionPage scraper kullanıldı: {bank_name}")
+            logger.info(f"DrissionPage kullanıldı: {bank_name}")
             return result
     except Exception as e:
-        logger.warning(f"⚠ {bank_name}: DrissionPage başarısız ({e}), nodriver deneniyor")
+        logger.warning(f"⚠ {bank_name}: DrissionPage başarısız ({e})")
 
-    try:
-        result = NodriverScraper().scrape_bank(bank_config)
-        if result.success and result.rate_pct is not None:
-            logger.info(f"Nodriver scraper kullanıldı: {bank_name}")
-            return result
-    except Exception as e:
-        logger.warning(f"⚠ {bank_name}: Nodriver da başarısız ({e})")
+    # 2. requests (basit HTTP, encoding sorunları olmadan)
+    result = _requests_fallback(bank_config)
+    if result.success and result.rate_pct is not None:
+        return result
 
-    logger.error(f"✗ {bank_name}: Her iki scraper da başarısız")
+    logger.error(f"✗ {bank_name}: Tüm scraper'lar başarısız")
     return BankRateResult(
         bank_name=bank_name, url=url, term_label=term_label,
         rate_pct=None, scraped_at=now_utc(), success=False,
-        error_msg="Her iki scraper da başarısız",
+        error_msg="Tüm scraper'lar başarısız",
     )

@@ -475,7 +475,8 @@
     const base = getScriptUrl();
     if (!base) throw new Error("Apps Script URL tanımlı değil");
     const url = `${base}?action=${action}${extraParams}`;
-    const res = await fetch(url);
+    // Apps Script redirect'i takip etmek için
+    const res = await fetch(url, { redirect: "follow" });
     const data = await res.json();
     if (data.status !== "ok") throw new Error(data.message || "API hatası");
     return data.data;
@@ -484,10 +485,13 @@
   async function apiPost(action, body) {
     const base = getScriptUrl();
     if (!base) throw new Error("Apps Script URL tanımlı değil");
+    // text/plain kullan — application/json preflight (OPTIONS) tetikler,
+    // Apps Script OPTIONS'ı desteklemez ve CORS hatası verir
     const res = await fetch(base, {
       method: "POST",
       body: JSON.stringify({ action, ...body }),
-      headers: { "Content-Type": "application/json" }
+      headers: { "Content-Type": "text/plain" },
+      redirect: "follow"
     });
     const data = await res.json();
     if (data.status !== "ok") throw new Error(data.message || "API hatası");
